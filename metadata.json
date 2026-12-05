@@ -1,0 +1,6 @@
+{
+  "name": "Ahle Bait",
+  "description": "Official Android WebView app for Masjid-E-Ahle Bait with daily prayer times, facilities, gallery, UPI donations, and contact details.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Ahle Bait</string>
+    <string name="error_no_app_for_link">No app found on this device to open this link.</string>
+    <string name="error_page_load_title">Unable to load page</string>
+    <string name="error_page_load_message">Please check your connection or try reloading the Masjid-E-Ahle Bait portal.</string>
+    <string name="action_retry">Reload</string>
+    <string name="inquiry_card_saved">Inquiry card saved to Downloads.</string>
+    <string name="inquiry_card_save_failed">Could not save the inquiry card.</string>
+
+    <string name="adhan_channel_name">Adhan Prayer Calls</string>
+    <string name="adhan_channel_description">Plays automatic Adhan audio at scheduled Masjid prayer times.</string>
+    <string name="adhan_notification_title">%1$s Adhan</string>
+    <string name="adhan_notification_body">Scheduled time: %1$s · Masjid-E-Ahle Bait</string>
+    <string name="adhan_action_stop">Stop Adhan</string>
+    <string name="adhan_playing_banner">%1$s Adhan is playing</string>
+    <string name="adhan_exact_alarm_title">Allow exact Adhan alarms</string>
+    <string name="adhan_exact_alarm_message">Allow Alarms &amp; reminders so Adhan plays on time even when the app is closed.</string>
+    <string name="adhan_exact_alarm_allow">Allow</string>
+    <string name="adhan_exact_alarm_later">Later</string>
+</resources>

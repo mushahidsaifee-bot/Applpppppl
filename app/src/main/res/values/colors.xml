@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="masjid_emerald_deep">#FF064E3B</color>
+    <color name="masjid_forest_dark">#FF082F25</color>
+    <color name="masjid_ivory">#FFF8F5EC</color>
+    <color name="masjid_gold">#FFC6A15B</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

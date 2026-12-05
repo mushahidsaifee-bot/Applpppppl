@@ -2,44 +2,48 @@ package com.example.adhan.data
 
 import android.content.Context
 import com.example.adhan.AdhanAlarmScheduler
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 
 class PrayerScheduleRepository(context: Context) {
   private val appContext = context.applicationContext
   private val prayerDao = MasjidLocalDatabase.getInstance(appContext).prayerDao()
 
-  suspend fun syncFromFirestoreAndSchedule(nowMillis: Long = System.currentTimeMillis()): Boolean {
-    val remotePrayers = FirestorePrayerSyncClient.fetchPrayers()
-    if (!remotePrayers.isNullOrEmpty()) {
-      prayerDao.replaceAll(remotePrayers)
-      AdhanAlarmScheduler.scheduleAllUpcoming(appContext, remotePrayers, nowMillis)
-      return true
-    }
+  suspend fun syncFromFirestoreAndSchedule(nowMillis: Long = System.currentTimeMillis()): Boolean =
+    syncMutex.withLock {
+      val remotePrayers = FirestorePrayerSyncClient.fetchPrayers()
+      if (!remotePrayers.isNullOrEmpty()) {
+        prayerDao.replaceAll(remotePrayers)
+        AdhanAlarmScheduler.scheduleAllUpcoming(appContext, remotePrayers, nowMillis)
+        return@withLock true
+      }
 
-    // Offline fallback: schedule using persisted Room data
-    val cached = prayerDao.getAllPrayers()
-    if (cached.isNotEmpty()) {
-      AdhanAlarmScheduler.scheduleAllUpcoming(appContext, cached, nowMillis)
+      val cached = prayerDao.getAllPrayers()
+      if (cached.isNotEmpty()) {
+        AdhanAlarmScheduler.scheduleAllUpcoming(appContext, cached, nowMillis)
+      }
+      false
     }
-    return false
-  }
 
   suspend fun saveFromWebViewJsonAndSchedule(
     jsonArrayString: String,
     nowMillis: Long = System.currentTimeMillis(),
-  ) {
-    val parsed = parseWebViewJson(jsonArrayString)
-    if (parsed.isEmpty()) return
-    prayerDao.replaceAll(parsed)
-    AdhanAlarmScheduler.scheduleAllUpcoming(appContext, parsed, nowMillis)
-  }
-
-  suspend fun rescheduleFromOfflineCache(nowMillis: Long = System.currentTimeMillis()) {
-    val cached = prayerDao.getAllPrayers()
-    if (cached.isNotEmpty()) {
-      AdhanAlarmScheduler.scheduleAllUpcoming(appContext, cached, nowMillis)
+  ) =
+    syncMutex.withLock {
+      val parsed = parseWebViewJson(jsonArrayString)
+      if (parsed.isEmpty()) return@withLock
+      prayerDao.replaceAll(parsed)
+      AdhanAlarmScheduler.scheduleAllUpcoming(appContext, parsed, nowMillis)
     }
-  }
+
+  suspend fun rescheduleFromOfflineCache(nowMillis: Long = System.currentTimeMillis()) =
+    syncMutex.withLock {
+      val cached = prayerDao.getAllPrayers()
+      if (cached.isNotEmpty()) {
+        AdhanAlarmScheduler.scheduleAllUpcoming(appContext, cached, nowMillis)
+      }
+    }
 
   private fun parseWebViewJson(jsonArrayString: String): List<PrayerEntity> {
     val arr = runCatching { JSONArray(jsonArrayString) }.getOrNull() ?: return emptyList()
@@ -65,5 +69,9 @@ class PrayerScheduleRepository(context: Context) {
       )
     }
     return result.sortedBy { it.sortOrder }
+  }
+
+  companion object {
+    private val syncMutex = Mutex()
   }
 }

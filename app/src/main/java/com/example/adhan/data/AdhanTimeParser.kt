@@ -6,12 +6,18 @@ import java.util.Locale
 data class AdhanClockTime(val hour24: Int, val minute: Int)
 
 object AdhanTimeParser {
-  private val TIME_REGEX = Regex("^(\\d{1,2}):(\\d{2})(?:\\s*(AM|PM))?$", RegexOption.IGNORE_CASE)
+  private val TIME_REGEX =
+    Regex("^(\\d{1,2})\\s*:\\s*(\\d{2})(?:\\s*:\\s*\\d{2})?(?:\\s*(AM|PM))?$", RegexOption.IGNORE_CASE)
 
   fun parse(rawTime: String?): AdhanClockTime? {
-    val trimmed = rawTime?.trim().orEmpty()
-    if (trimmed.isEmpty() || trimmed.contains("--")) return null
-    val match = TIME_REGEX.matchEntire(trimmed) ?: return null
+    val normalized =
+      rawTime
+        ?.trim()
+        ?.replace(".", "")
+        ?.replace(Regex("\\s+"), " ")
+        .orEmpty()
+    if (normalized.isEmpty() || normalized.contains("--")) return null
+    val match = TIME_REGEX.matchEntire(normalized) ?: return null
 
     var hours = match.groupValues[1].toIntOrNull() ?: return null
     val minutes = match.groupValues[2].toIntOrNull() ?: return null

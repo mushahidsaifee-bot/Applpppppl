@@ -530,12 +530,17 @@ private fun attachPrayerScheduleObserver(webView: WebView) {
         });
         window.AndroidPrayerSyncBridge.onPrayersUpdated(JSON.stringify(list));
       }
+      var debounceTimer = null;
+      function schedulePushToAndroid() {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(pushScheduleToAndroid, 250);
+      }
       var grid = document.getElementById('prayer-grid');
       if (grid && typeof MutationObserver !== 'undefined') {
-        var obs = new MutationObserver(function() { pushScheduleToAndroid(); });
+        var obs = new MutationObserver(function() { schedulePushToAndroid(); });
         obs.observe(grid, { childList: true, subtree: true, characterData: true });
       }
-      pushScheduleToAndroid();
+      schedulePushToAndroid();
     })();
     """.trimIndent()
   webView.evaluateJavascript(script, null)

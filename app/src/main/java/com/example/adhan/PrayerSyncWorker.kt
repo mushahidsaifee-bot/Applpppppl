@@ -32,7 +32,7 @@ class PrayerSyncWorker(
       val constraints =
         Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
       val request =
-        PeriodicWorkRequestBuilder<PrayerSyncWorker>(2, TimeUnit.HOURS)
+        PeriodicWorkRequestBuilder<PrayerSyncWorker>(15, TimeUnit.MINUTES)
           .setConstraints(constraints)
           .build()
       WorkManager.getInstance(context)

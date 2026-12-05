@@ -83,12 +83,7 @@ class AdhanPlaybackService : Service() {
     requestPlaybackAudioFocus()
 
     val rawResId = AdhanAudioResolver.resolveRawResId(this, prayerId, prayerName)
-    val afd =
-      runCatching { resources.openRawResourceFd(rawResId) }.getOrNull()
-        ?: run {
-          stopPlaybackAndSelf()
-          return
-        }
+    val audioUri = android.net.Uri.parse("android.resource://$packageName/$rawResId")
 
     try {
       val player =
@@ -99,7 +94,7 @@ class AdhanPlaybackService : Service() {
               .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
               .build()
           )
-          setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+          setDataSource(applicationContext, audioUri)
           isLooping = false
           setOnPreparedListener { mp ->
             _playbackState.value =
@@ -115,10 +110,8 @@ class AdhanPlaybackService : Service() {
           }
           prepareAsync()
         }
-      afd.close()
       mediaPlayer = player
     } catch (_: Exception) {
-      runCatching { afd.close() }
       stopPlaybackAndSelf()
     }
   }

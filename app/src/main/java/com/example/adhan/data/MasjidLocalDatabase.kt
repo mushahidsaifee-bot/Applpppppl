@@ -5,9 +5,17 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [PrayerEntity::class], version = 1, exportSchema = false)
+@Database(
+  entities = [PrayerEntity::class, LeadershipEntity::class, SiteSettingsEntity::class],
+  version = 2,
+  exportSchema = false,
+)
 abstract class MasjidLocalDatabase : RoomDatabase() {
   abstract fun prayerDao(): PrayerDao
+
+  abstract fun leadershipDao(): LeadershipDao
+
+  abstract fun siteSettingsDao(): SiteSettingsDao
 
   companion object {
     @Volatile private var instance: MasjidLocalDatabase? = null

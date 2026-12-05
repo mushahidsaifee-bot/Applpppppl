@@ -17,4 +17,6 @@
     <string name="adhan_exact_alarm_message">Allow Alarms &amp; reminders so Adhan plays on time even when the app is closed.</string>
     <string name="adhan_exact_alarm_allow">Allow</string>
     <string name="adhan_exact_alarm_later">Later</string>
+    <string name="share_inquiry_whatsapp">Share Inquiry via WhatsApp</string>
+    <string name="error_whatsapp_share">Could not share inquiry image to WhatsApp.</string>
 </resources>

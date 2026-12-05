@@ -29,3 +29,32 @@ interface PrayerDao {
     }
   }
 }
+
+@Dao
+interface LeadershipDao {
+  @Query("SELECT * FROM leadership ORDER BY sortOrder ASC")
+  suspend fun getAllLeadership(): List<LeadershipEntity>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertAll(members: List<LeadershipEntity>)
+
+  @Query("DELETE FROM leadership")
+  suspend fun clearAll()
+
+  @Transaction
+  suspend fun replaceAll(members: List<LeadershipEntity>) {
+    clearAll()
+    if (members.isNotEmpty()) {
+      insertAll(members)
+    }
+  }
+}
+
+@Dao
+interface SiteSettingsDao {
+  @Query("SELECT * FROM site_settings WHERE id = 'main' LIMIT 1")
+  suspend fun getSiteSettings(): SiteSettingsEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsert(settings: SiteSettingsEntity)
+}

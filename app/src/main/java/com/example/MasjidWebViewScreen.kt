@@ -3,11 +3,16 @@ package com.example
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -86,6 +91,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -93,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.webkit.WebViewAssetLoader
 import com.example.adhan.AdhanAlarmScheduler
 import com.example.adhan.AdhanPlaybackService
+import com.example.adhan.OfflineFirebaseInterceptor
 import com.example.adhan.data.PrayerScheduleRepository
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.ForestDark
@@ -100,6 +107,7 @@ import com.example.ui.theme.Ivory
 import com.example.ui.theme.WarmGold
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -120,6 +128,7 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
   var loadProgress by remember { mutableIntStateOf(0) }
   var isPageLoading by remember { mutableStateOf(true) }
   var hasMainFrameError by remember { mutableStateOf(false) }
+  val bootedWithOfflineShim = remember { AtomicBoolean(false) }
 
   var canScheduleExactAlarms by remember {
     mutableStateOf(AdhanAlarmScheduler.canScheduleExactAlarms(context))
@@ -145,8 +154,7 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
-        val updatedExact = AdhanAlarmScheduler.canScheduleExactAlarms(context)
-        canScheduleExactAlarms = updatedExact
+        canScheduleExactAlarms = AdhanAlarmScheduler.canScheduleExactAlarms(context)
         coroutineScope.launch(Dispatchers.IO) {
           PrayerScheduleRepository(context).syncFromFirestoreAndSchedule()
         }
@@ -154,6 +162,35 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  // When internet returns after booting on offline shim, refresh live Firebase sync seamlessly
+  DisposableEffect(context) {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val callback =
+      object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(
+          network: Network,
+          networkCapabilities: NetworkCapabilities,
+        ) {
+          val validated =
+            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+              networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+          if (validated && bootedWithOfflineShim.getAndSet(false)) {
+            coroutineScope.launch(Dispatchers.IO) {
+              PrayerScheduleRepository(context).syncFromFirestoreAndSchedule()
+            }
+            webViewRef?.post {
+              webViewRef?.settings?.cacheMode = WebSettings.LOAD_DEFAULT
+              webViewRef?.reload()
+            }
+          }
+        }
+      }
+    val req =
+      NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+    runCatching { cm?.registerNetworkCallback(req, callback) }
+    onDispose { runCatching { cm?.unregisterNetworkCallback(callback) } }
   }
 
   val assetLoader = remember(context) {
@@ -164,7 +201,7 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
   }
 
   val blobBridge = remember(context) { AndroidBlobDownloadBridge(context) }
-  val prayerSyncBridge = remember(context) { AndroidPrayerSyncBridge(context) }
+  val masjidDataBridge = remember(context) { AndroidMasjidDataBridge(context) }
 
   BackHandler(enabled = canGoBack) {
     val webView = webViewRef ?: return@BackHandler
@@ -198,7 +235,7 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
       webViewRef?.apply {
         stopLoading()
         removeJavascriptInterface("AndroidBlobBridge")
-        removeJavascriptInterface("AndroidPrayerSyncBridge")
+        removeJavascriptInterface("AndroidMasjidDataBridge")
         destroy()
       }
       webViewRef = null
@@ -250,11 +287,16 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
               allowFileAccess = false
               allowContentAccess = false
               mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-              cacheMode = WebSettings.LOAD_DEFAULT
+              cacheMode =
+                if (OfflineFirebaseInterceptor.isInternetAvailable(ctx)) {
+                  WebSettings.LOAD_DEFAULT
+                } else {
+                  WebSettings.LOAD_CACHE_ELSE_NETWORK
+                }
             }
 
             addJavascriptInterface(blobBridge, "AndroidBlobBridge")
-            addJavascriptInterface(prayerSyncBridge, "AndroidPrayerSyncBridge")
+            addJavascriptInterface(masjidDataBridge, "AndroidMasjidDataBridge")
 
             setDownloadListener { url, _, contentDisposition, mimeType, _ ->
               if (url.startsWith("blob:") || url.startsWith("data:")) {
@@ -301,7 +343,12 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
                   view: WebView?,
                   request: WebResourceRequest,
                 ): WebResourceResponse? {
-                  return assetLoader.shouldInterceptRequest(request.url)
+                  return OfflineFirebaseInterceptor.intercept(
+                    context = ctx,
+                    url = request.url,
+                    assetLoader = assetLoader,
+                    onBootedWithOfflineShim = { bootedWithOfflineShim.set(true) },
+                  )
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -321,13 +368,17 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
                   super.onPageStarted(view, url, favicon)
                   hasMainFrameError = false
                   isPageLoading = true
+                  bootedWithOfflineShim.set(false)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                   super.onPageFinished(view, url)
                   isPageLoading = false
                   canGoBack = view?.canGoBack() == true
-                  view?.let { attachPrayerScheduleObserver(it) }
+                  view?.let {
+                    attachWhatsAppImageShareHook(it)
+                    attachMasjidDataObservers(it)
+                  }
                 }
 
                 override fun doUpdateVisitedHistory(
@@ -377,7 +428,8 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
         visible = playbackState.isPlaying,
         enter = slideInVertically { -it } + fadeIn(),
         exit = slideOutVertically { -it } + fadeOut(),
-        modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp, start = 16.dp, end = 16.dp),
+        modifier =
+          Modifier.align(Alignment.TopCenter).padding(top = 10.dp, start = 16.dp, end = 16.dp),
       ) {
         Surface(
           shape = RoundedCornerShape(24.dp),
@@ -404,7 +456,8 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
             Button(
               onClick = { AdhanPlaybackService.stop(context) },
               modifier = Modifier.testTag("stop_adhan_button"),
-              colors = ButtonDefaults.buttonColors(containerColor = WarmGold, contentColor = ForestDark),
+              colors =
+                ButtonDefaults.buttonColors(containerColor = WarmGold, contentColor = ForestDark),
               shape = RoundedCornerShape(16.dp),
             ) {
               Icon(
@@ -478,7 +531,8 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
                 }
               },
               modifier = Modifier.testTag("allow_exact_alarm_button"),
-              colors = ButtonDefaults.buttonColors(containerColor = WarmGold, contentColor = ForestDark),
+              colors =
+                ButtonDefaults.buttonColors(containerColor = WarmGold, contentColor = ForestDark),
             ) {
               Text(text = stringResource(R.string.adhan_exact_alarm_allow))
             }
@@ -500,15 +554,76 @@ fun MasjidWebViewScreen(modifier: Modifier = Modifier) {
   }
 }
 
-private fun attachPrayerScheduleObserver(webView: WebView) {
+private fun attachWhatsAppImageShareHook(webView: WebView) {
   val script =
     """
     (function() {
-      if (window.__androidAdhanSyncAttached) return;
-      window.__androidAdhanSyncAttached = true;
-      function pushScheduleToAndroid() {
+      if (window.__androidWhatsAppImageHookAttached) return;
+      window.__androidWhatsAppImageHookAttached = true;
+
+      var origAnchorClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function() {
+        var href = this.href || '';
+        if (window.__androidShareInquiryPending && href.indexOf('blob:') === 0 && this.download) {
+          window.__androidShareInquiryPending = false;
+          var capturedBlobUrl = href;
+          var waLink = document.getElementById('contact-whatsapp-link');
+          var waHref = waLink ? (waLink.getAttribute('href') || '') : '';
+          var phoneDigits = waHref.replace(/[^\d]/g, '') || '918999610354';
+          fetch(capturedBlobUrl)
+            .then(function(res) { return res.blob(); })
+            .then(function(blob) {
+              var reader = new FileReader();
+              reader.onloadend = function() {
+                if (window.AndroidBlobBridge && reader.result) {
+                  window.AndroidBlobBridge.sharePngToWhatsApp(reader.result, phoneDigits);
+                }
+              };
+              reader.readAsDataURL(blob);
+            })
+            .catch(function() {
+              if (window.AndroidBlobBridge) {
+                window.AndroidBlobBridge.notifyShareFailed();
+              }
+            });
+          return;
+        }
+        return origAnchorClick.apply(this, arguments);
+      };
+
+      var form = document.getElementById('contact-form');
+      var downloadBtn = document.getElementById('download-inquiry-img-btn');
+      if (form && downloadBtn) {
+        form.addEventListener('submit', function(event) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          window.__androidShareInquiryPending = true;
+          try {
+            downloadBtn.click();
+          } finally {
+            window.__androidShareInquiryPending = false;
+          }
+        }, true);
+      }
+    })();
+    """.trimIndent()
+  webView.evaluateJavascript(script, null)
+}
+
+private fun attachMasjidDataObservers(webView: WebView) {
+  val script =
+    """
+    (function() {
+      var banner = document.getElementById('offline-banner');
+      if (banner) banner.hidden = true;
+      if (window.__androidBootedOffline) return;
+      if (window.__androidMasjidSyncAttached) return;
+      window.__androidMasjidSyncAttached = true;
+
+      function pushPrayers() {
         var grid = document.getElementById('prayer-grid');
-        if (!grid || !window.AndroidPrayerSyncBridge) return;
+        var bridge = window.AndroidMasjidDataBridge;
+        if (!grid || !bridge) return;
         var cards = Array.prototype.slice.call(grid.querySelectorAll('.prayer-card'));
         if (!cards.length) return;
         var list = cards.map(function(card, idx) {
@@ -519,28 +634,91 @@ private fun attachPrayerScheduleObserver(webView: WebView) {
           var catEl = card.querySelector('.prayer-category-label');
           var catText = catEl ? catEl.textContent.trim().toLowerCase() : 'daily';
           var category = catText.indexOf('jummah') !== -1 ? 'jummah' : (catText.indexOf('eid') !== -1 ? 'eid' : 'daily');
+          var jamaatRows = Array.prototype.slice.call(card.querySelectorAll('.prayer-jamaat-row'));
+          var jamaats = jamaatRows.map(function(row) {
+            var lbl = row.querySelector('.prayer-jamaat-label');
+            var tm = row.querySelector('.prayer-jamaat-time');
+            return {
+              label: lbl ? lbl.textContent.trim() : 'Jamaat',
+              time: tm ? tm.textContent.trim() : '--:--'
+            };
+          });
           return {
             id: id,
             name: nameEl ? nameEl.textContent.trim() : id,
             arabicLabel: arabicEl ? arabicEl.textContent.trim() : '',
             category: category,
             adhan: adhanEl ? adhanEl.textContent.trim() : '',
+            jamaats: jamaats,
             sortOrder: idx + 1
           };
         });
-        window.AndroidPrayerSyncBridge.onPrayersUpdated(JSON.stringify(list));
+        bridge.onPrayersUpdated(JSON.stringify(list));
       }
+
+      function pushLeadership() {
+        var grid = document.querySelector('[data-leadership-grid], #leadership-grid');
+        var bridge = window.AndroidMasjidDataBridge;
+        if (!grid || !bridge) return;
+        var cards = Array.prototype.slice.call(grid.querySelectorAll('.leadership-card'));
+        if (!cards.length) return;
+        var list = cards.map(function(card, idx) {
+          var roleEl = card.querySelector('.leadership-role-line');
+          var nameEl = card.querySelector('.leadership-name');
+          var dds = card.querySelectorAll('.leadership-meta dd');
+          var bioEl = card.querySelector('.leadership-bio');
+          var imgEl = card.querySelector('.leadership-photo');
+          return {
+            id: 'leader_' + (idx + 1),
+            roleTitle: roleEl ? roleEl.textContent.trim() : '',
+            name: nameEl ? nameEl.textContent.trim() : '',
+            age: dds[0] ? dds[0].textContent.trim() : '',
+            duty: dds[1] ? dds[1].textContent.trim() : '',
+            service: dds[1] ? dds[1].textContent.trim() : '',
+            bio: bioEl ? bioEl.textContent.trim() : '',
+            photoUrl: imgEl ? (imgEl.getAttribute('src') || '') : '',
+            sortOrder: idx + 1
+          };
+        });
+        bridge.onLeadershipUpdated(JSON.stringify(list));
+      }
+
+      function pushSiteSettings() {
+        var bridge = window.AndroidMasjidDataBridge;
+        if (!bridge) return;
+        var addrEl = document.getElementById('contact-address-value');
+        var waEl = document.getElementById('contact-whatsapp-link');
+        var emailEl = document.getElementById('contact-email-value');
+        var mapEl = document.getElementById('contact-map-link');
+        var settings = {
+          address: addrEl ? addrEl.textContent.trim() : '',
+          whatsappNumber: waEl ? waEl.textContent.trim() : '',
+          email: emailEl ? emailEl.textContent.trim() : '',
+          googleMapsUrl: (mapEl && !mapEl.hidden) ? (mapEl.getAttribute('href') || '') : ''
+        };
+        bridge.onSiteSettingsUpdated(JSON.stringify(settings));
+      }
+
       var debounceTimer = null;
-      function schedulePushToAndroid() {
+      function scheduleAllSync() {
         if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(pushScheduleToAndroid, 250);
+        debounceTimer = setTimeout(function() {
+          pushPrayers();
+          pushLeadership();
+          pushSiteSettings();
+        }, 250);
       }
-      var grid = document.getElementById('prayer-grid');
-      if (grid && typeof MutationObserver !== 'undefined') {
-        var obs = new MutationObserver(function() { schedulePushToAndroid(); });
-        obs.observe(grid, { childList: true, subtree: true, characterData: true });
+
+      if (typeof MutationObserver !== 'undefined') {
+        var obs = new MutationObserver(scheduleAllSync);
+        var prayerGrid = document.getElementById('prayer-grid');
+        if (prayerGrid) obs.observe(prayerGrid, { childList: true, subtree: true, characterData: true });
+        var leaderGrid = document.querySelector('[data-leadership-grid], #leadership-grid');
+        if (leaderGrid) obs.observe(leaderGrid, { childList: true, subtree: true, characterData: true });
+        var contactPage = document.querySelector('[data-page="contact"]');
+        if (contactPage) obs.observe(contactPage, { childList: true, subtree: true, characterData: true });
       }
-      schedulePushToAndroid();
+      scheduleAllSync();
     })();
     """.trimIndent()
   webView.evaluateJavascript(script, null)
@@ -606,13 +784,32 @@ private fun extractDownloadFileName(contentDisposition: String?): String? {
   return match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
 }
 
-private class AndroidPrayerSyncBridge(context: Context) {
+private class AndroidMasjidDataBridge(context: Context) {
   private val repository = PrayerScheduleRepository(context.applicationContext)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
   @JavascriptInterface
+  fun getCachedPrayersJson(): String = repository.getCachedPrayersJsonBlocking()
+
+  @JavascriptInterface
+  fun getCachedLeadershipJson(): String = repository.getCachedLeadershipJsonBlocking()
+
+  @JavascriptInterface
+  fun getCachedSiteSettingsJson(): String = repository.getCachedSiteSettingsJsonBlocking()
+
+  @JavascriptInterface
   fun onPrayersUpdated(prayersJson: String) {
     scope.launch { repository.saveFromWebViewJsonAndSchedule(prayersJson) }
+  }
+
+  @JavascriptInterface
+  fun onLeadershipUpdated(leadershipJson: String) {
+    scope.launch { repository.saveLeadershipFromWebViewJson(leadershipJson) }
+  }
+
+  @JavascriptInterface
+  fun onSiteSettingsUpdated(settingsJson: String) {
+    scope.launch { repository.saveSiteSettingsFromWebViewJson(settingsJson) }
   }
 }
 
@@ -658,9 +855,96 @@ private class AndroidBlobDownloadBridge(private val context: Context) {
   }
 
   @JavascriptInterface
+  fun sharePngToWhatsApp(dataUrl: String, phoneDigits: String) {
+    val base64Payload = dataUrl.substringAfter(",", dataUrl)
+    val imageFile =
+      runCatching {
+        val bytes = Base64.decode(base64Payload, Base64.DEFAULT)
+        val shareDir = File(context.cacheDir, "shared_inquiry").apply { mkdirs() }
+        val outFile = File(shareDir, "masjid-e-ahle-bait-inquiry.png")
+        FileOutputStream(outFile).use { out -> out.write(bytes) }
+        outFile
+      }.getOrNull()
+
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+      if (imageFile == null) {
+        Toast.makeText(context, R.string.error_whatsapp_share, Toast.LENGTH_SHORT).show()
+        return@post
+      }
+
+      val contentUri =
+        runCatching {
+          FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imageFile)
+        }.getOrNull()
+
+      if (contentUri == null) {
+        Toast.makeText(context, R.string.error_whatsapp_share, Toast.LENGTH_SHORT).show()
+        return@post
+      }
+
+      val cleanDigits = phoneDigits.filter { it.isDigit() }
+      val whatsappPkg = findInstalledWhatsAppPackage(context)
+
+      val shareIntent =
+        Intent(Intent.ACTION_SEND).apply {
+          type = "image/png"
+          putExtra(Intent.EXTRA_STREAM, contentUri)
+          clipData = ClipData.newRawUri("Inquiry Image", contentUri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+          if (cleanDigits.length >= 8) {
+            putExtra("jid", "$cleanDigits@s.whatsapp.net")
+          }
+          if (whatsappPkg != null) {
+            setPackage(whatsappPkg)
+          }
+        }
+
+      try {
+        context.startActivity(shareIntent)
+      } catch (_: Exception) {
+        val fallbackIntent =
+          Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            clipData = ClipData.newRawUri("Inquiry Image", contentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+        val chooser =
+          Intent.createChooser(fallbackIntent, context.getString(R.string.share_inquiry_whatsapp))
+            .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        runCatching { context.startActivity(chooser) }
+          .onFailure {
+            Toast.makeText(context, R.string.error_whatsapp_share, Toast.LENGTH_SHORT).show()
+          }
+      }
+    }
+  }
+
+  @JavascriptInterface
   fun notifySaveFailed() {
     android.os.Handler(android.os.Looper.getMainLooper()).post {
       Toast.makeText(context, R.string.inquiry_card_save_failed, Toast.LENGTH_SHORT).show()
     }
+  }
+
+  @JavascriptInterface
+  fun notifyShareFailed() {
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
+      Toast.makeText(context, R.string.error_whatsapp_share, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  private fun findInstalledWhatsAppPackage(ctx: Context): String? {
+    val candidates = listOf("com.whatsapp", "com.whatsapp.w4b")
+    for (pkg in candidates) {
+      val installed =
+        runCatching {
+          @Suppress("DEPRECATION")
+          ctx.packageManager.getPackageInfo(pkg, 0)
+          true
+        }.getOrDefault(false)
+      if (installed) return pkg
+    }
+    return null
   }
 }
